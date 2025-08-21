@@ -5,7 +5,7 @@
 
 **Автор:** Панкина Елизавета Дмитриевна
 
-**Дата:** 08.08.2025 
+**Дата:** 20.08.2025 
 
 **Заказчик:** Малофеев Александр Николаевич (ВнутриКом)
 
@@ -185,136 +185,134 @@ FR-2: Логика и бэкенд
 
 ## ⚙ Реализация для Backend
 
-### Архитектура (C4 уровень C1)
-```plantuml
-@startuml
-@startuml
-Person(user, "Сотрудник")
-System(system, "Модуль ачивок")
-System_Ext(hr, "HR-отдел")
-System_Ext(admin, "Администратор")
+### Модель C4
+***C1. Диаграмма контекста (System Context)***
 
-user --> system : Использует
-hr --> system : Настройка правил
-admin --> system : Управление
+![alt](https://github.com/EDPankina/KP_BD/blob/main/C1.png)
 
-@enduml
-```
+***C2. Диаграмма контейнеров (Frontend + Backend)***
 
-### Архитектура (C2 — компоненты)
-```plantuml
-@startuml
-package "Модуль ачивок" {
-  [API Gateway]
-  [Service: Rules Engine]
-  [Service: Achievements DB]
-  [Service: User Profile]
-  [Message Queue]
-}
+![alt](https://github.com/EDPankina/KP_BD/blob/main/С2.png)
 
-[API Gateway] --> [Service: Rules Engine]
-[Service: Rules Engine] --> [Service: Achievements DB]
-[Service: Rules Engine] --> [Message Queue]
-[Message Queue] --> [User Profile]
-@enduml
-```
+### Структура ER-диаграммы
+1. Users - пользователи:
+- id - uuid; PK
+- name - text; not null
+- position - text; not null
+- department - text; not null
+- grade - int; not null
+- hired_at - date; not null
+2. Achievement - ачивки:
+- id - bigserial; PK
+- code - text; unique; not null; код ачивки типа “course_N”, “onboarding” или “ambassador”, например.
+- title - text; not null
+- description - text; nullable
+- icon_key - text; not null; - название иконки у ачивки
+- rule_definition - jsonb; not null
+- kind - text (берём из rule_definition); kind text generated always as (rule_definition->>'kind') stored (not null); index;
+3. Achievement_Category - категории ачивок:
+- id - bigserial; PK
+- code - text (см. категории выше); unique, not null
+- title - text; not null
+4. Achievement_In_Category - связь ачивки и категории:
+- achievement_id - bigint; not null; FK
+- category_id - bigint; not null; FK
+- PRIMARY KEY(achievement_id ,category_id )
+5. Courses - выполненные юзером курсы:
+- id - bigserial; PK
+- user_id - uuid; not null; FK
+- title - text; not null
+- completed_at - timestamptz; not null
+- UNIQUE(user_id, title, completed_at)
+6. Manual_Step - ручные шаги админов:
+- id - bigserial; PK
+- user_id - uuid; not null; FK
+- achievement_id - bigint; not null; F; к какой ачивке плюсуем
+- step_code - text; not null - как называем шаг (например, человек посетил какую-то встречу, тогда код “meeting_N”)
+- value - int; not null - значение, которое плюсуем к ачивке; default 1
+- occurred_at - timestamptz; not null - когда произошло; default now()
+- created_by - uuid; not null; FK - id админа из users
+- request_id - text; not null; unique - ключ идемпотентности запроса (чтобы при импорте там не было проблем с дубликатами и т.п) - создаётся на бэке
+- comment - text; nullable - комментарий к шагу, типа “Посетил встречу N”
+- UNQIUE(user_id, achievement_id, step_code, occurred_at)
+7. Progress_Counter - счётчик прогресса:
+- user_id - uuid; not null; FK
+- achievement_id - bigint; not null; FK
+- metric_code - text; not null; (типа counter, tiered_counter, checklist, tenure, composite), в коде enum
+- value - int; not null
+- updated_at - timestamptz; default now()
+- PRIMARY KEY(user_id, achievement_id; metric_code)
+8. User_Achievement - ачивки пользователя (которые он уже получил):
+- user_id - uuid; not null; FK
+- achievement_id - bigint; not null; FK
+- level - int; not null; default 1;
+- granted_at - timestamptz; not null - когда выдано (фронт передаст)
+- revoked_at - timestamptz; nullable - когда отозвана (если отозвана или null)
+- revoke_reason - text; nullable - причина отзыва
+- PRIMARY KEY(user_id, achievement_id)
+9. Achievement_To_Market_Category - какая ачивка, какую категорию в маркете открывает:
+- id - bigserial; PK
+- achievement_id - bigint; FK; not null
+- min_level - int; not null
+- category - text; not null
+- UNIQUE (achievement_id, min_level, category)
+10. User_Market_Access - какие категории уже открыли пользователю
+- user_id - uuid; not null; FK
+- category - text; not null
+- opened_at - timestamptz; not null
+- revoked_at - timestamptz; nullable - когда отозвана (если отозвана или null)
+- source_achievement_id - bigint; not null; FK
+- PK (user_id, category)
+11. Event_Outbox - аутбокс таблица для имитации маркета:
+- id - uuid; PK
+- payload - jsonb; not null (user_id + achievement_id/category_id)
+- request_id - text; unique; not null - идемпотентный ключ, формируем на бэке
+- created_at - timestamptz; not null; default now()
+
+
+12. dwh.Course_Scores: - создаём отдельную схему для DWH
+- user_id - uuid; not null
+- course_code - text; not null
+- score - int; not null
+- completed_at - timestamptz; not null
+- src - text; not null - откуда пришло (csv файл или импорт админа)
+- loaded_at; timestamptz; not null - время загрузки
+- request_id - text; unique; not null - идемпотентный ключ
+
+13. dwh.Hr_Events (меняем грейд, увольняем кого-то, отзываем “амбассадора”):
+- user_id - uuid; not null;
+- event - text; not null; (REVOKE_AMBASSADOR, например)
+- occurred_at - timestamptz; not null
+- src - text; not null
+- loaded_at - timestamptz; not null
+- request_id - text; unique; not null- идемпотентный ключ
+14. dwh.watermark - до какой даты обработали:
+- source - text (course_scores, hr_events); not null
+- upto - timestamptz; not null
+
+***Связи:***
+1. Users – Courses (user_id): 1 : n
+2. Users – Manual_Step (user_id): 1 : n
+3. Users – Manual_Step (created_by): 1 : n
+4. Users – Progress_Counter (user_id): 1 : n
+5. Users – User_Achievement (user_id): 1 : n
+6. Users – User_Market_Access (user_id): 1 : n
+9. Achievements – Achievement_In_Category (achievement_id): 1 : n
+10. Achievement_Categories – Achievement_In_Category (category_id ): 1 : n
+11. Achievements – Manual_Step (achievement_id): 1 : n
+12. Achievements – Progress_Counter (achievement_id): 1 : n
+13. Achievements – User_Achievement (achievement_id): 1 : n
+14. Achievements – Achievement_To_Market_Category (achievement_id): 1 : n
+15. Achievements – User_Market_Access (source_achievement_id): 1 : n
+
+### Визуализация ER-диаграммы
+![alt](https://github.com/EDPankina/KP_BD/blob/main/ER.png)
+
+### Диаграмма последовательностей
+![alt](https://github.com/EDPankina/KP_BD/blob/main/Sequence.png)
 
 ### Микросервис
-- Rules Engine — проверка условий.
-- Achievements DB — хранение наград.
-- User Profile — интеграция с профилем пользователя.
 
-### База данных (ER-диаграмма)
-```plantuml
-@startuml
-entity "User" {
-  *id : int
-  name : string
-}
-
-entity "Achievement" {
-  *id : int
-  title : string
-  description : string
-  icon : string
-}
-
-entity "UserAchievement" {
-  *id : int
-  user_id : int
-  achievement_id : int
-  date_awarded : datetime
-}
-
-User ||--o{ UserAchievement
-Achievement ||--o{ UserAchievement
-@enduml
-```
-
-### Диаграмма последовательностей (пример получения ачивки)
-```plantuml
-@startuml
-actor User
-participant Frontend
-participant API
-participant RulesEngine
-participant DB
-
-User -> Frontend : Выполняет действие
-Frontend -> API : Отправка события
-API -> RulesEngine : Проверка правил
-RulesEngine -> DB : Сохранение ачивки
-DB --> RulesEngine : OK
-RulesEngine --> API : Ачивка выдана
-API --> Frontend : Отобразить результат
-@enduml
-```
-
-### API (пример)
-- `POST /api/event` — зафиксировать событие.
-- `GET /api/achievements/{userId}` — получить список ачивок.
+### API
 
 ### Очереди сообщений
-- Событие действия → очередь → RulesEngine.
-
----
-
-## 📑 Контракты и сиквенсы
-
-### Контракты API (пример JSON)
-```json
-// Запрос
-POST /api/event
-{
-  "userId": 123,
-  "event": "attend_meeting"
-}
-
-// Ответ
-{
-  "status": "ok",
-  "achievement": {
-    "id": 5,
-    "title": "Active Participant"
-  }
-}
-```
-
-### Сиквенс получения профиля
-```plantuml
-@startuml
-actor User
-participant Frontend
-participant API
-participant DB
-
-User -> Frontend : Открыть профиль
-Frontend -> API : GET /api/achievements/123
-API -> DB : SELECT * FROM UserAchievement
-DB --> API : Данные ачивок
-API --> Frontend : JSON список
-Frontend --> User : Отобразить UI
-@enduml
-```
-
----
